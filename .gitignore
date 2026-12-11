@@ -1,0 +1,4 @@
+
+# added by the v26.12.11 pass: generated or machine-local artifacts
+__pycache__/
+*.pyc

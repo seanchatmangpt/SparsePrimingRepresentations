@@ -151,8 +151,79 @@ def _cmd_json(path):
     return 0 if not payload["violations"] else 1
 
 
+TOML_SCHEMA_VERSION = 1
+
+
+def toml_string(value):
+    """Format value as a TOML basic string: escapes backslash, double quote,
+    and all control characters (U+0000..U+001F, U+007F); other unicode is
+    emitted as-is."""
+    out = ['"']
+    named = {"\\": "\\\\", '"': '\\"', "\b": "\\b", "\t": "\\t", "\n": "\\n",
+             "\f": "\\f", "\r": "\\r"}
+    for ch in value:
+        if ch in named:
+            out.append(named[ch])
+        elif ord(ch) < 0x20 or ord(ch) == 0x7F:
+            out.append("\\u%04X" % ord(ch))
+        else:
+            out.append(ch)
+    out.append('"')
+    return "".join(out)
+
+
+def to_toml(doc, source, source_bytes):
+    """Emit deterministic TOML for a parsed document: no timestamps, fixed
+    key order, statements then context in document order.
+
+    Tables: [spr] (source, source_sha512, statement_count, schema_version),
+    [[statement]] (index 1-based, line, text), optional [[context]]
+    (line, text).
+
+    BLOCKED (operator decision): the intake schema beyond these tables is not
+    specified. Voice transcription is out of scope and BLOCKED on the
+    operator's choice of transcription engine.
+    """
+    import hashlib
+
+    lines = [
+        "[spr]",
+        "source = %s" % toml_string(source),
+        "source_sha512 = %s" % toml_string(hashlib.sha512(source_bytes).hexdigest()),
+        "statement_count = %d" % len(doc["statements"]),
+        "schema_version = %d" % TOML_SCHEMA_VERSION,
+    ]
+    for index, (lineno, text) in enumerate(doc["statements"], start=1):
+        lines += ["", "[[statement]]", "index = %d" % index, "line = %d" % lineno,
+                  "text = %s" % toml_string(text)]
+    for lineno, text in doc["context"]:
+        lines += ["", "[[context]]", "line = %d" % lineno,
+                  "text = %s" % toml_string(text)]
+    return "\n".join(lines) + "\n"
+
+
+def _cmd_toml(path):
+    try:
+        with open(path, "rb") as handle:
+            raw = handle.read()
+        doc = parse(raw.decode("utf-8"))
+    except (OSError, UnicodeDecodeError) as err:
+        print("ERROR: cannot read %s: %s" % (path, err), file=sys.stderr)
+        return 1
+    except SprError as err:
+        print("ERROR: %s" % err, file=sys.stderr)
+        return 1
+    violations = validate(doc)
+    if violations:
+        for violation in violations:
+            print("%s: %s" % (path, violation), file=sys.stderr)
+        return 1
+    sys.stdout.write(to_toml(doc, path, raw))
+    return 0
+
+
 def main(argv):
-    usage = "usage: sprtool.py {validate|render|json} <file> [file ...]"
+    usage = "usage: sprtool.py {validate|render|json|toml} <file> [file ...]"
     if len(argv) < 3:
         print(usage, file=sys.stderr)
         return 1
@@ -163,6 +234,8 @@ def main(argv):
         return _cmd_render(paths[0])
     if command == "json":
         return _cmd_json(paths[0])
+    if command == "toml":
+        return _cmd_toml(paths[0])
     print(usage, file=sys.stderr)
     return 1
 
